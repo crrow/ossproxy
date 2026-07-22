@@ -1,0 +1,27 @@
+[package]
+name = "ossproxy-proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+http.workspace = true
+ossproxy-core = { version = "=0.0.1", path = "../ossproxy-core" }
+ossproxy-credentials = { version = "=0.0.1", path = "../ossproxy-credentials" }
+pingora.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

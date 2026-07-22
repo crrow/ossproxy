@@ -1,0 +1,66 @@
+# OSSProxy
+
+OSSProxy is a loopback-only S3 sidecar. It streams each request to an S3-compatible Backend, removes the caller's authentication, and signs the outbound request with the current temporary credential snapshot. The data plane is built on Pingora 0.8.1 and its Tokio runtime.
+
+## Workspace
+
+- `ossproxy-core`: Backend, credential, SigV4, and bounded operation/metric types.
+- `ossproxy-credentials`: lock-free `CredentialProvider`, bounded central HTTP STS client, rotating snapshots, and the async `StsProvider` refresh engine.
+- `ossproxy-proxy`: Pingora data plane, Tokio DNS lifecycle, readiness, and Prometheus metrics.
+- `ossproxy-server`: sidecar process and environment configuration.
+- `ossproxy-bench`: direct-versus-proxy release benchmark; this is not the S3 compatibility suite.
+
+The hot path takes immutable route and credential snapshots without a mutex. Ordinary request and response bodies remain chunk streams and are never collected or cloned by OSSProxy. Browser POST uploads use one bounded metadata pre-read before resuming the same streaming path. Backend connections are pooled, automatic replay is disabled, and Backend HTTP/1.1 is forced so SigV4 signs the same `Host` header that is sent on the wire.
+
+Memory is protected by two non-waiting admission limits. `OSSPROXY_MAX_DOWNSTREAM_CONNECTIONS` (default 64) is acquired before HTTP header parsing and bounds slow/idle connections. `OSSPROXY_MAX_IN_FLIGHT_REQUESTS` (default 32) bounds requests allowed into the streaming data plane. Excess parsed requests receive S3 `SlowDown`; connections exceeding the outer limit are closed before parsing. Accepted request headers are capped at 64 KiB by default, downstream I/O and keepalive have timeouts, DNS lookups are timeout-bounded and capped at 64 results, and keepalive connections are recycled after 1000 requests. See `docs/memory-safety.md` for the invariant and stress result. The locked dependency/advisory policy is documented in `docs/supply-chain.md`.
+
+## Credentials
+
+`StsProvider<C: StsClient>` implements timeout-bounded acquisition, proactive refresh, per-process stable jitter, exponential retry, atomic publication, and fail-closed expiry. Production mode is `OSSPROXY_CREDENTIAL_PROVIDER=sts-http`. The central api-server endpoint receives an empty `POST` and returns:
+
+```json
+{
+  "access_key_id": "...",
+  "secret_access_key": "...",
+  "session_token": "...",
+  "expires_at_unix_seconds": 1784650200,
+  "generation": "generation-42"
+}
+```
+
+Responses are capped at 64 KiB. Redirects and environment HTTP proxies are disabled. Plain HTTP is accepted only for loopback endpoints unless `OSSPROXY_STS_ALLOW_INSECURE_HTTP=true` is explicitly set. `OSSPROXY_STS_BEARER_TOKEN_FILE` optionally points to a projected workload token; it is re-read for every refresh and capped at 16 KiB so token rotation does not require a restart. The Pingora data plane does not become ready until the first usable STS generation is published.
+
+Private control-plane PKI is supported with `OSSPROXY_STS_CA_CERTIFICATE_FILE`. Mutual TLS can additionally use `OSSPROXY_STS_CLIENT_IDENTITY_FILE`, a PEM file containing the client certificate chain and unencrypted private key. Each TLS PEM input is capped at 1 MiB and loaded once during startup; workload bearer tokens remain independently rotatable.
+
+Production credential configuration:
+
+```sh
+OSSPROXY_BACKEND_ENDPOINT=https://s3.example.com \
+OSSPROXY_BACKEND_REGION=us-east-1 \
+OSSPROXY_CREDENTIAL_PROVIDER=sts-http \
+OSSPROXY_STS_ENDPOINT=https://api-server.example.internal/v1/oss/sts \
+OSSPROXY_STS_BEARER_TOKEN_FILE=/var/run/secrets/tokens/ossproxy \
+cargo run --release --locked -p ossproxy-server
+```
+
+## Local development
+
+```sh
+OSSPROXY_BACKEND_ENDPOINT=https://s3.example.com \
+OSSPROXY_BACKEND_REGION=us-east-1 \
+OSSPROXY_CREDENTIAL_PROVIDER=static-dev \
+OSSPROXY_STATIC_ACCESS_KEY_ID=... \
+OSSPROXY_STATIC_SECRET_ACCESS_KEY=... \
+OSSPROXY_STATIC_SESSION_TOKEN=... \
+cargo run --release --locked -p ossproxy-server
+```
+
+The S3 endpoint defaults to `127.0.0.1:9001`. The local admin endpoint defaults to `127.0.0.1:9002` and exposes `GET /live`, `GET /ready`, and `GET /metrics`. Non-loopback listen addresses are rejected. Worker count and Backend pool size are configurable through `OSSPROXY_WORKER_THREADS` and `OSSPROXY_UPSTREAM_KEEPALIVE_POOL_SIZE`.
+
+## Protocol boundary
+
+Supported payload modes are empty payloads, `UNSIGNED-PAYLOAD`, `STREAMING-UNSIGNED-PAYLOAD-TRAILER`, and a precomputed SHA-256. Signed `aws-chunked` input is rejected because changing STS credentials requires decoding and re-signing every chunk. Incoming SigV4/SigV2 presign parameters are removed while ordinary S3 query parameters are preserved.
+
+Browser-based `multipart/form-data` POST policies are supported for both SigV2 and SigV4 forms. OSSProxy preserves the caller's policy expiration and business conditions, replaces only its authentication conditions and fields with the current STS generation, and streams the final `file` part without buffering it. Form metadata is capped by `OSSPROXY_MAX_POST_FORM_METADATA_BYTES` (64 KiB by default), the `file` field must be last, and `Content-Length` is required so the rewritten request can be sent to strict S3 vendors without chunked transfer encoding. The ordinary REST multipart upload APIs remain supported and streamed.
+
+The implementation is streaming and copy-bounded, not strictly zero-copy. Pingora 0.8.1 copies HTTP/1 chunks internally and maintains a bounded retry buffer even when application-level replay is disabled. Measured numbers and the exact boundary are recorded in `docs/performance.md` and `docs/research/pingora.md`.

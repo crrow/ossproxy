@@ -1,0 +1,21 @@
+# Expected differences caused only by the loopback trust boundary.
+#
+# OSSProxy does not validate credentials supplied by its local caller. It removes
+# header, query, and browser-form authentication, then uses the current STS
+# generation. Keep this inventory limited to negative caller-authentication tests;
+# feature, policy-condition, payload, and vendor-response differences do not belong
+# here and still fail `s3compat.sh diff`.
+
+s3tests/functional/test_s3.py::test_bucket_list_objects_anonymous_fail
+s3tests/functional/test_s3.py::test_bucket_listv2_objects_anonymous_fail
+s3tests/functional/test_s3.py::test_list_buckets_bad_auth
+s3tests/functional/test_s3.py::test_list_buckets_invalid_auth
+s3tests/functional/test_s3.py::test_object_anon_put
+s3tests/functional/test_s3.py::test_object_raw_get_object_acl
+s3tests/functional/test_s3.py::test_object_raw_get_x_amz_expires_out_range_zero
+
+# The same boundary expressed through POST form fields rather than HTTP auth.
+s3tests/functional/test_s3.py::test_post_object_authenticated_request_bad_access_key
+s3tests/functional/test_s3.py::test_post_object_invalid_access_key
+s3tests/functional/test_s3.py::test_post_object_invalid_signature
+s3tests/functional/test_s3.py::test_post_object_missing_signature

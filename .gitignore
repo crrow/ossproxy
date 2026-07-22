@@ -1,0 +1,8 @@
+/target
+vendor/
+.zig-cache/
+zig-out/
+zig-pkg/
+.codegraph/
+tests/s3-compat/results/
+# .scratch/

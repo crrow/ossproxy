@@ -1,0 +1,18 @@
+# Optional local backend to test against. Not required — point s3compat.sh at any
+# S3 endpoint you like. Data is ephemeral (fine for a test run).
+services:
+  minio:
+    image: minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    command: server /data --console-address ":9090"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"   # S3 API
+      - "9090:9090"   # web console
+    # Hard 10G ceiling on object data. Docker Desktop (overlay2 over non-xfs)
+    # rejects real per-container disk quotas (`storage_opt: size`), so we cap via
+    # a size-limited tmpfs: RAM-backed, lazily allocated (only uses what's written,
+    # <1G in practice), and writes past 10G fail instead of filling the host.
+    tmpfs:
+      - /data:size=10g
